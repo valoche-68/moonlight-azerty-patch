@@ -13,7 +13,7 @@ import android.view.inputmethod.InputConnection;
 public class StreamView extends SurfaceView {
     private double desiredAspectRatio;
     private InputCallbacks inputCallbacks;
-    private CharacterListener characterListener;
+    private TextListener textListener;
 
     public void setDesiredAspectRatio(double aspectRatio) {
         this.desiredAspectRatio = aspectRatio;
@@ -63,36 +63,43 @@ public class StreamView extends SurfaceView {
         setMeasuredDimension(measuredWidth, measuredHeight);
     }
 
-    public interface CharacterListener {
-        boolean onCharacter(char character);
+    public interface TextListener {
+        void onText(CharSequence text);
     }
 
-    public void setCharacterListener(CharacterListener listener) {
-        characterListener = listener;
+    public void setTextListener(TextListener listener) {
+        textListener = listener;
     }
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        if (characterListener == null) {
+        if (textListener == null) {
             return super.onCreateInputConnection(outAttrs);
         }
 
-        // Keep Android's non-editor behavior, but capture individual printable characters
-        // before the fallback connection turns them into US key chords (e.g. ç into Alt+C).
+        // Keep Android's non-editor behavior, but capture committed text
+        // before the fallback connection turns it into US key chords (e.g. ç into Alt+C).
         outAttrs.inputType = EditorInfo.TYPE_NULL;
         return new BaseInputConnection(this, false) {
-            private boolean sendCharacter(CharSequence text) {
-                return text.length() == 1 && !Character.isISOControl(text.charAt(0)) &&
-                        !Character.isSurrogate(text.charAt(0)) && characterListener.onCharacter(text.charAt(0));
+            private boolean sendCommittedText(CharSequence text) {
+                if (text.length() == 0 || (text.length() == 1 &&
+                        (Character.isISOControl(text.charAt(0)) || Character.isSurrogate(text.charAt(0))))) {
+                    return false;
+                }
+                textListener.onText(text);
+                return true;
             }
 
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
+                if (text == null) {
+                    return false;
+                }
                 Editable buffer = getEditable();
                 // Only bypass the normal replacement if the commit replaces the entire buffer.
                 boolean replacesAll = buffer.length() == 0 || (getComposingSpanStart(buffer) == 0 &&
                         getComposingSpanEnd(buffer) == buffer.length());
-                if (replacesAll && sendCharacter(text)) {
+                if (replacesAll && sendCommittedText(text)) {
                     if (buffer.length() != 0) {
                         super.commitText("", newCursorPosition);
                     }
@@ -104,7 +111,7 @@ public class StreamView extends SurfaceView {
             @Override
             public boolean finishComposingText() {
                 Editable buffer = getEditable();
-                if (sendCharacter(buffer)) {
+                if (sendCommittedText(buffer)) {
                     buffer.clear();
                 }
                 return super.finishComposingText();

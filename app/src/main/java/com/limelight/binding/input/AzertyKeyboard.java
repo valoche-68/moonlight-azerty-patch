@@ -11,7 +11,7 @@ import com.limelight.nvstream.input.KeyboardPacket;
 /** Maps Android soft keyboard characters to physical positions on a French PC keyboard. */
 public final class AzertyKeyboard {
     private final NvConnection connection;
-    private final SparseArray<Stroke> characters = new SparseArray<>();
+    private final SparseArray<Stroke> characters = new SparseArray<>(96);
     private final SparseArray<Stroke> pressed = new SparseArray<>();
 
     private record Stroke(short position, byte modifiers, String text) {
@@ -49,6 +49,8 @@ public final class AzertyKeyboard {
         add(translator, KeyEvent.KEYCODE_EQUALS, '=', '+');
         add(translator, KeyEvent.KEYCODE_RIGHT_BRACKET, '$', '£');
         add(translator, KeyEvent.KEYCODE_BACKSLASH, '*', 'µ');
+        characters.put('²', new Stroke(translator.translate(KeyEvent.KEYCODE_GRAVE,
+                KeyCharacterMap.VIRTUAL_KEYBOARD), (byte) 0));
         // A committed space needs a position. Direct space key events use the normal path.
         characters.put(' ', new Stroke(translator.translate(KeyEvent.KEYCODE_SPACE,
                 KeyCharacterMap.VIRTUAL_KEYBOARD), (byte) 0));
@@ -66,7 +68,7 @@ public final class AzertyKeyboard {
         characters.put(shifted, new Stroke(position, KeyboardPacket.MODIFIER_SHIFT));
     }
 
-    private void send(Stroke stroke, byte action) {
+    private void send(Stroke stroke, byte action, byte modifiers) {
         if (stroke.text != null) {
             if (action == KeyboardPacket.KEY_DOWN) {
                 connection.sendUtf8Text(stroke.text);
@@ -74,15 +76,16 @@ public final class AzertyKeyboard {
         }
         else {
             // Already normalized to a US position, including on hosts that honor NON_NORMALIZED.
-            connection.sendKeyboardInput(stroke.position, action, stroke.modifiers, (byte) 0);
+            connection.sendKeyboardInput(stroke.position, action, modifiers, (byte) 0);
         }
     }
 
-    public void typeCharacter(char character) {
+    public void typeCharacter(char character, byte heldModifiers) {
         Stroke stroke = characters.get(character);
-        if (stroke != null) {
-            send(stroke, KeyboardPacket.KEY_DOWN);
-            send(stroke, KeyboardPacket.KEY_UP);
+        if (stroke != null && !needsUnshiftedSymbol(character, stroke, heldModifiers)) {
+            byte modifiers = (byte) (heldModifiers | stroke.modifiers);
+            send(stroke, KeyboardPacket.KEY_DOWN, modifiers);
+            send(stroke, KeyboardPacket.KEY_UP, modifiers);
         }
         else {
             // No simple key position, for example AltGr combinations and composed accents.
@@ -90,18 +93,24 @@ public final class AzertyKeyboard {
         }
     }
 
+    // Clearing a packet flag cannot release Shift if the host received a separate Shift-down.
+    private static boolean needsUnshiftedSymbol(int character, Stroke stroke, byte heldModifiers) {
+        return (heldModifiers & KeyboardPacket.MODIFIER_SHIFT) != 0 && stroke.modifiers == 0 &&
+                !(character >= 'a' && character <= 'z') && character != ' ';
+    }
+
     public void releasePressedKeys() {
         for (int i = 0; i < pressed.size(); i++) {
             Stroke down = pressed.valueAt(i);
             if (down != null) {
-                send(down, KeyboardPacket.KEY_UP);
+                send(down, KeyboardPacket.KEY_UP, (byte) 0);
                 // Remember the cancellation so a late release cannot reach the US mapping.
                 pressed.setValueAt(i, null);
             }
         }
     }
 
-    public boolean handleKeyEvent(KeyEvent event, byte modifiers) {
+    public boolean handleKeyEvent(KeyEvent event, byte modifiers, byte heldModifiers) {
         int action = event.getAction();
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
             return false;
@@ -123,7 +132,7 @@ public final class AzertyKeyboard {
             if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() > 0) {
                 // Raw keys auto-repeat on the host. Text does not.
                 if (down != null && down.text != null) {
-                    send(down, KeyboardPacket.KEY_DOWN);
+                    send(down, KeyboardPacket.KEY_DOWN, (byte) 0);
                 }
                 return true;
             }
@@ -131,7 +140,8 @@ public final class AzertyKeyboard {
             // A fresh down may arrive without a prior up. Release the old position first.
             pressed.removeAt(index);
             if (down != null) {
-                send(down, KeyboardPacket.KEY_UP);
+                // Retain the French position, but never replay a released Ctrl, Alt or Shift.
+                send(down, KeyboardPacket.KEY_UP, (byte) (heldModifiers | down.modifiers));
             }
             if (action == KeyEvent.ACTION_UP) {
                 return true;
@@ -143,29 +153,42 @@ public final class AzertyKeyboard {
 
         Stroke stroke;
         if (keyCode >= KeyEvent.KEYCODE_A && keyCode <= KeyEvent.KEYCODE_Z) {
-            int base = (modifiers & KeyboardPacket.MODIFIER_SHIFT) != 0 ? 'A' : 'a';
-            Stroke letter = characters.get(base + keyCode - KeyEvent.KEYCODE_A);
-            stroke = letter.modifiers == modifiers ? letter : new Stroke(letter.position, modifiers);
+            // Shift for a letter belongs to the event, not to the layout.
+            stroke = characters.get('a' + keyCode - KeyEvent.KEYCODE_A);
         }
         else {
-            if ((modifiers & ~KeyboardPacket.MODIFIER_SHIFT) != 0) {
-                return false;
+            // An IME may set META_SHIFT_ON without sending a separate Shift key, or vice versa.
+            // Ignore shortcut modifiers when looking up the printed symbol on the Android key.
+            boolean shortcut = (modifiers & ~KeyboardPacket.MODIFIER_SHIFT) != 0;
+            int meta = event.getMetaState();
+            if (shortcut) {
+                meta &= KeyEvent.META_SHIFT_MASK;
             }
-            int character = event.getUnicodeChar();
+            if ((heldModifiers & KeyboardPacket.MODIFIER_SHIFT) != 0) {
+                meta |= KeyEvent.META_SHIFT_ON;
+            }
+            int character = event.getUnicodeChar(meta);
             if (character <= ' ' || !Character.isValidCodePoint(character) || Character.isISOControl(character)) {
                 return false;
             }
             stroke = characters.get(character);
-
-            // A US punctuation chord may already have pressed Shift on the host. Clearing a
-            // modifier bit cannot release it. Send the symbol alone and consume its key-up.
-            if (stroke == null || (stroke.modifiers == 0 && (modifiers & KeyboardPacket.MODIFIER_SHIFT) != 0)) {
+            if (shortcut) {
+                // Preserve shortcuts using the number row or a key with no direct French equivalent.
+                if (stroke == null || (character >= '0' && character <= '9')) {
+                    return false;
+                }
+            }
+            else if (stroke == null || needsUnshiftedSymbol(character, stroke, heldModifiers)) {
                 stroke = new Stroke(new String(Character.toChars(character)));
             }
+
+            // Replace the US symbol's implicit Shift with the French one. A separately held
+            // modifier is already active on the host and must not be released here.
+            modifiers = (byte) ((modifiers & ~KeyboardPacket.MODIFIER_SHIFT) | heldModifiers | stroke.modifiers);
         }
 
         pressed.put(keyCode, stroke);
-        send(stroke, KeyboardPacket.KEY_DOWN);
+        send(stroke, KeyboardPacket.KEY_DOWN, modifiers);
         return true;
     }
 }

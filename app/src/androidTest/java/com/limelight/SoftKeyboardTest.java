@@ -13,7 +13,6 @@ import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.capture.InputCaptureProvider;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.KeyboardPacket;
-import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.ui.StreamView;
 
 import org.junit.Before;
@@ -89,7 +88,8 @@ public class SoftKeyboardTest {
 
     private InputConnection createInputConnection() {
         StreamView view = new StreamView(InstrumentationRegistry.getInstrumentation().getTargetContext());
-        view.setCharacterListener(game::handleSoftKeyboardCharacter);
+        view.setOnKeyListener(game);
+        view.setTextListener(game::handleSoftKeyboardText);
         return view.onCreateInputConnection(new EditorInfo());
     }
 
@@ -153,21 +153,22 @@ public class SoftKeyboardTest {
                 host.packets.get(0));
         assertEquals('Q', host.packets.get(1).key);
         assertEquals(KeyboardPacket.KEY_UP, host.packets.get(1).action);
+        assertEquals(0, host.packets.get(1).modifiers);
     }
 
     @Test
     public void physicalKeyboardAndNavigationUseExistingPath() {
         KeyEvent physical = new KeyEvent(1, 1, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A,
                 0, 0, 12345, 16, 0, InputDevice.SOURCE_KEYBOARD);
-        assertFalse(keyboard.handleKeyEvent(physical, (byte) 0));
+        assertFalse(keyboard.handleKeyEvent(physical, (byte) 0, (byte) 0));
         KeyEvent gamepad = new KeyEvent(1, 1, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A,
                 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD);
-        assertFalse(keyboard.handleKeyEvent(gamepad, (byte) 0));
+        assertFalse(keyboard.handleKeyEvent(gamepad, (byte) 0, (byte) 0));
         for (int code : new int[]{KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DEL,
                 KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_SPACE}) {
             KeyEvent down = new KeyEvent(1, 1, KeyEvent.ACTION_DOWN, code, 0,
                     0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_SOFT_KEYBOARD);
-            assertFalse(keyboard.handleKeyEvent(down, (byte) 0));
+            assertFalse(keyboard.handleKeyEvent(down, (byte) 0, (byte) 0));
         }
         assertTrue(host.packets.isEmpty());
     }
@@ -185,7 +186,7 @@ public class SoftKeyboardTest {
         String text = "à chaque fois";
         KeyEvent event = new KeyEvent(1, text, KeyCharacterMap.VIRTUAL_KEYBOARD, 0);
         assertFalse(keyboard.handleKeyEvent(KeyEvent.changeAction(
-                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A), KeyEvent.ACTION_MULTIPLE), (byte) 0));
+                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A), KeyEvent.ACTION_MULTIPLE), (byte) 0, (byte) 0));
         assertTrue(game.onKey(null, event.getKeyCode(), event));
         assertEquals(text, host.output.toString());
         assertTrue(host.packets.isEmpty());
@@ -210,7 +211,11 @@ public class SoftKeyboardTest {
     @Test
     public void doNotSendMultipleCharactersWhenInputIsNotGrabbed() throws Exception {
         set("grabbedInput", false);
-        assertFalse(game.handleSoftKeyboardCharacter('a'));
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            InputConnection ime = createInputConnection();
+            ime.commitText("ç", 1);
+            ime.commitText("texte local", 1);
+        });
         KeyEvent event = new KeyEvent(1, "texte local", KeyCharacterMap.VIRTUAL_KEYBOARD, 0);
         assertFalse(game.onKey(null, event.getKeyCode(), event));
         assertEquals("", host.output.toString());
@@ -218,20 +223,19 @@ public class SoftKeyboardTest {
     }
 
     @Test
-    public void controlShortcutUsesOriginalPunctuationKey() {
+    public void controlPeriodUsesShiftedFrenchPosition() {
         KeyEvent control = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT);
         KeyEvent period = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PERIOD);
         assertTrue(game.handleKeyDown(control));
-        assertFalse(game.handleSoftKeyboardCharacter('.'));
         assertTrue(game.handleKeyDown(period));
         assertTrue(game.handleKeyUp(KeyEvent.changeAction(period, KeyEvent.ACTION_UP)));
         assertTrue(game.handleKeyUp(KeyEvent.changeAction(control, KeyEvent.ACTION_UP)));
         assertEquals(4, host.packets.size());
-        assertEquals(new Packet(0xbe, KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL,
-                MoonBridge.SS_KBE_FLAG_NON_NORMALIZED), host.packets.get(1));
-        assertEquals(new Packet(0xbe, KeyboardPacket.KEY_UP, KeyboardPacket.MODIFIER_CTRL,
-                MoonBridge.SS_KBE_FLAG_NON_NORMALIZED), host.packets.get(2));
-        assertTrue(game.handleSoftKeyboardCharacter('a'));
+        byte ctrlShift = KeyboardPacket.MODIFIER_CTRL | KeyboardPacket.MODIFIER_SHIFT;
+        assertEquals(new Packet(0xbc, KeyboardPacket.KEY_DOWN, ctrlShift, (byte) 0), host.packets.get(1));
+        assertEquals(new Packet(0xbc, KeyboardPacket.KEY_UP, ctrlShift, (byte) 0), host.packets.get(2));
+        game.handleSoftKeyboardText("a");
+        assertTrue(host.output.toString().endsWith("a"));
     }
 
     @Test
@@ -280,5 +284,115 @@ public class SoftKeyboardTest {
         assertTrue(game.handleKeyDown(down));
         assertTrue(game.handleKeyUp(KeyEvent.changeAction(down, KeyEvent.ACTION_UP)));
         assertEquals("a", host.output.toString());
+    }
+
+    private void press(int code) {
+        assertTrue(game.handleKeyDown(new KeyEvent(KeyEvent.ACTION_DOWN, code)));
+    }
+
+    private void release(int code) {
+        assertTrue(game.handleKeyUp(new KeyEvent(KeyEvent.ACTION_UP, code)));
+    }
+
+    @Test
+    public void controlPunctuationUsesDistinctFrenchPositions() {
+        press(KeyEvent.KEYCODE_CTRL_LEFT);
+        int[] codes = {KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_SEMICOLON, KeyEvent.KEYCODE_COMMA, KeyEvent.KEYCODE_MINUS};
+        int[] positions = {0xba, 0xbc, 'M', '6'};
+        for (int i = 0; i < codes.length; ++i) {
+            press(codes[i]);
+            release(codes[i]);
+            assertEquals(new Packet(positions[i], KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL, (byte) 0),
+                    host.packets.get(1 + i * 2));
+        }
+        release(KeyEvent.KEYCODE_CTRL_LEFT);
+    }
+
+    @Test
+    public void committedCedillaDoesNotSynthesizeAltUnderControl() {
+        press(KeyEvent.KEYCODE_CTRL_LEFT);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> createInputConnection().commitText("ç", 1));
+        release(KeyEvent.KEYCODE_CTRL_LEFT);
+        assertEquals(4, host.packets.size());
+        assertEquals(new Packet('9', KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL, (byte) 0),
+                host.packets.get(1));
+    }
+
+    @Test
+    public void committedUppercaseKeepsHeldShift() {
+        press(KeyEvent.KEYCODE_SHIFT_LEFT);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> createInputConnection().commitText("A", 1));
+        assertTrue(host.shiftDown);
+        press(KeyEvent.KEYCODE_B);
+        release(KeyEvent.KEYCODE_B);
+        release(KeyEvent.KEYCODE_SHIFT_LEFT);
+        assertEquals("AB", host.output.toString());
+        assertEquals(6, host.packets.size());
+    }
+
+    @Test
+    public void shiftInEventOnlyUsesUnshiftedFrenchPositionForColon() {
+        KeyEvent colon = new KeyEvent(1, 1, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SEMICOLON, 0,
+                KeyEvent.META_SHIFT_ON, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_SOFT_KEYBOARD);
+        assertTrue(game.handleKeyDown(colon));
+        assertTrue(game.handleKeyUp(KeyEvent.changeAction(colon, KeyEvent.ACTION_UP)));
+        assertEquals(":", host.output.toString());
+        assertEquals(2, host.packets.size());
+        assertEquals(new Packet(0xbe, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0), host.packets.get(0));
+    }
+
+    @Test
+    public void heldShiftIsRespectedEvenWithoutEventMetaState() {
+        press(KeyEvent.KEYCODE_SHIFT_LEFT);
+        press(KeyEvent.KEYCODE_MINUS);
+        release(KeyEvent.KEYCODE_MINUS);
+        release(KeyEvent.KEYCODE_SHIFT_LEFT);
+        assertEquals("_", host.output.toString());
+    }
+
+    @Test
+    public void superscriptTwoUsesPhysicalFrenchKey() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> createInputConnection().commitText("²", 1));
+        assertEquals(2, host.packets.size());
+        assertEquals(new Packet(0xc0, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0), host.packets.get(0));
+    }
+
+    @Test
+    public void committedTextAndEmojiAreSentOnceWithoutUsKeyEvents() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            InputConnection ime = createInputConnection();
+            ime.commitText("déjà vu", 1);
+            ime.commitText("🎮", 1);
+            ime.setComposingText(" bientôt", 1);
+            ime.finishComposingText();
+            ime.finishComposingText();
+        });
+        assertEquals("déjà vu🎮 bientôt", host.output.toString());
+        assertTrue(host.packets.isEmpty());
+    }
+
+    @Test
+    public void committedCursorShortcutIsHandledLocally() throws Exception {
+        class Capture extends InputCaptureProvider {
+            boolean shown;
+
+            @Override
+            public void showCursor() {
+                shown = true;
+            }
+        }
+        Capture capture = new Capture();
+        set("inputCaptureProvider", capture);
+        press(KeyEvent.KEYCODE_CTRL_LEFT);
+        press(KeyEvent.KEYCODE_ALT_LEFT);
+        press(KeyEvent.KEYCODE_SHIFT_LEFT);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> createInputConnection().commitText("C", 1));
+        release(KeyEvent.KEYCODE_SHIFT_LEFT);
+        release(KeyEvent.KEYCODE_ALT_LEFT);
+        assertFalse(capture.shown);
+        release(KeyEvent.KEYCODE_CTRL_LEFT);
+        assertTrue(capture.shown);
+        assertEquals(6, host.packets.size());
+        assertEquals("", host.output.toString());
     }
 }

@@ -146,7 +146,7 @@ jobs:
 
           Installez **Moonlight.apk**. Le clavier tactile AZERTY français est activé par défaut. Le paquet Android com.limelight.azerty reste distinct de l’application officielle.
 
-          [Tests Android et compilation]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          [Instructions et vérification de la signature]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE/README.md) · [Tests Android et compilation]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           EOF
           gh release create "$RELEASE" Moonlight.apk Moonlight.apk.sha256 \
             --verify-tag --latest --title "Moonlight Android · $RELEASE" --notes-file "$RUNNER_TEMP/notes.md"

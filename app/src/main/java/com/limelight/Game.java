@@ -495,7 +495,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         keyboardTranslator = new KeyboardTranslator();
         if (prefConfig.azertySoftKeyboard) {
             azertyKeyboard = new AzertyKeyboard(keyboardTranslator, conn);
-            streamView.setCharacterListener(this::handleSoftKeyboardCharacter);
+            streamView.setTextListener(this::handleSoftKeyboardText);
         }
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
@@ -1359,12 +1359,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return (byte) modifierFlags;
     }
 
-    boolean handleSoftKeyboardCharacter(char character) {
-        if (!grabbedInput || modifierFlags != 0) {
-            return false;
+    void handleSoftKeyboardText(CharSequence text) {
+        // Never feed committed text back through Android's virtual US keyboard. It can
+        // synthesize Alt+C for ç, or release Shift while the user is still holding it.
+        if (!grabbedInput) {
+            return;
         }
-        azertyKeyboard.typeCharacter(character);
-        return true;
+        if (text.length() > 1) {
+            conn.sendUtf8Text(text.toString());
+            return;
+        }
+
+        char character = text.charAt(0);
+        if (modifierFlags != 0 && ((character >= 'a' && character <= 'z') ||
+                (character >= 'A' && character <= 'Z'))) {
+            int keyCode = KeyEvent.KEYCODE_A + Character.toLowerCase(character) - 'a';
+            if (handleSpecialKeys(keyCode, true)) {
+                handleSpecialKeys(keyCode, false);
+                return;
+            }
+        }
+        azertyKeyboard.typeCharacter(character, getModifierState());
     }
 
     @Override
@@ -1423,7 +1438,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
 
-            if (azertyKeyboard != null && azertyKeyboard.handleKeyEvent(event, getModifierState(event))) {
+            if (azertyKeyboard != null &&
+                    azertyKeyboard.handleKeyEvent(event, getModifierState(event), getModifierState())) {
                 return true;
             }
 
@@ -1510,7 +1526,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
 
-            if (azertyKeyboard != null && azertyKeyboard.handleKeyEvent(event, getModifierState(event))) {
+            if (azertyKeyboard != null &&
+                    azertyKeyboard.handleKeyEvent(event, getModifierState(event), getModifierState())) {
                 return true;
             }
 

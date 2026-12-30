@@ -28,6 +28,7 @@ azerty AZERTY qQ wW mM éèçàù 0123456789 ,;:!?
 
 Le correctif traduit les caractères tapés à l’écran en positions de touches attendues par un PC français. Il tient compte des majuscules, des chiffres et de la ponctuation. Les claviers physiques conservent le comportement de Moonlight.
 
+- **A et Q restent inversés sous Windows avec Sunshine** — si vous avez modifié [la transmission des codes physiques](https://github.com/LizardByte/Sunshine/blob/master/docs/configuration.md#always_send_scancodes), essayez sa valeur par défaut `always_send_scancodes = enabled`.
 - **PC en QWERTY** — décochez l’option et relancez la session. Le réglage s’applique à tous les PC associés.
 - **AZERTY belge ou français AFNOR** — certaines touches, en particulier les symboles, peuvent différer.
 - **Texte collé et caractères sans touche directe** — Moonlight utilise son canal de texte Unicode. Le résultat dépend du serveur et de l’application distante. Certains jeux acceptent uniquement des événements de touches.
@@ -40,7 +41,9 @@ Le [workflow de mise à jour](.github/workflows/releases.yml) vérifie chaque jo
 
 Lorsqu’une nouvelle version sort, [le script de mise à jour](azerty/update.py) récupère son code et réapplique les changements Android par fusion à trois voies. Il conserve l’historique du projet d’origine. La [compilation et les tests](.github/workflows/ci.yml) s’exécutent sur la révision obtenue. Un conflit, un échec de compilation ou un test en échec bloque la mise à jour de `main`.
 
-La branche `main` contient les sources validées. La page **Releases** distribue uniquement les APK signés. La signature peut se faire localement ou sur un exécuteur séparé dans GitHub Actions si les secrets de signature sont configurés. La [référence de la version](azerty/release.properties) indique la base exacte du correctif. Un [relevé mensuel](https://github.com/valoche-68/moonlight-azerty-patch/blob/status/latest.json) est conservé à part.
+La branche `main` contient les sources validées. La page **Releases** distribue uniquement les APK signés. Après les tests, un exécuteur GitHub Actions distinct vérifie l’identité de l’application, signe automatiquement l’APK et publie le fichier avec sa somme SHA-256. Les mises à jour conservent le même certificat de signature. La [référence de la version](azerty/release.properties) indique la base exacte du correctif. Un [relevé mensuel](https://github.com/valoche-68/moonlight-azerty-patch/blob/status/latest.json) est conservé à part.
+
+L’empreinte SHA-256 du **certificat de signature** est `c5d9d71fb6e65db1ae9cb4dcd296cb4a81132b72fb28ecb33465af7e4af00001`. Elle reste identique entre les versions, alors que la somme de contrôle du fichier APK change.
 
 ## Compiler et tester
 

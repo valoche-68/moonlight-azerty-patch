@@ -69,7 +69,7 @@ jobs:
           import pathlib, xml.etree.ElementTree as ET
           files = pathlib.Path("app/build/outputs/androidTest-results").rglob("*.xml")
           tests = [t for f in files for t in ET.parse(f).iter("testcase") if t.get("classname") == "com.limelight.SoftKeyboardTest"]
-          assert len(tests) >= 14 and all(not list(t) for t in tests), "Incomplete keyboard test suite"
+          assert len(tests) >= 22 and all(not list(t) for t in tests), "Incomplete keyboard test suite"
           PY
           apk=app/build/outputs/apk/nonRoot/release/app-nonRoot-release-unsigned.apk
           tools=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
