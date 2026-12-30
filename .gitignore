@@ -45,3 +45,11 @@ app/.externalNativeBuild/
 
 # Prebuilt dependencies
 libs/
+
+# Private signing files must never be published
+*.keystore
+*.jks
+*.p12
+*.pass
+keystore.properties
+local-signing.properties

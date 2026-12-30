@@ -1,0 +1,26 @@
+// Configuration owned by the fork. Keep the upstream versionName and launcher label.
+def forkVersion = new Properties()
+rootProject.file("azerty/release.properties").withInputStream { forkVersion.load(it) }
+
+android {
+    defaultConfig {
+        versionCode = forkVersion.getProperty("versionCode").toInteger()
+        versionNameSuffix = "-azerty." + forkVersion.getProperty("revision")
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        resValue "bool", "default_azerty_soft_keyboard", "true"
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix ".azerty.debug"
+        }
+        release {
+            // Keep the installed identity and signing lineage separate from com.limelight.
+            applicationIdSuffix ".azerty"
+        }
+    }
+}
+
+dependencies {
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+}

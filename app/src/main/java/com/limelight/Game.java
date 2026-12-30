@@ -3,6 +3,7 @@ package com.limelight;
 
 import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
+import com.limelight.binding.input.AzertyKeyboard;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.capture.InputCaptureManager;
@@ -112,6 +113,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
+    private AzertyKeyboard azertyKeyboard;
     private VirtualController virtualController;
 
     private PreferenceConfiguration prefConfig;
@@ -491,6 +493,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 PlatformBinding.getCryptoProvider(this), serverCert, preferHttps);
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator();
+        if (prefConfig.azertySoftKeyboard) {
+            azertyKeyboard = new AzertyKeyboard(keyboardTranslator, conn);
+            streamView.setCharacterListener(this::handleSoftKeyboardCharacter);
+        }
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
@@ -768,6 +774,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
         this.modifierFlags = 0;
+        if (!hasFocus && azertyKeyboard != null) {
+            azertyKeyboard.releasePressedKeys();
+        }
 
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
@@ -1175,6 +1184,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void setInputGrabState(boolean grab) {
+        if (!grab && azertyKeyboard != null) {
+            azertyKeyboard.releasePressedKeys();
+        }
+
         // Grab/ungrab the mouse cursor
         if (grab && !isFinishing() && !isDestroyed()) {
             inputCaptureProvider.enableCapture();
@@ -1346,6 +1359,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return (byte) modifierFlags;
     }
 
+    boolean handleSoftKeyboardCharacter(char character) {
+        if (!grabbedInput || modifierFlags != 0) {
+            return false;
+        }
+        azertyKeyboard.typeCharacter(character);
+        return true;
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
@@ -1400,6 +1421,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Pass through keyboard input if we're not grabbing
             if (!grabbedInput) {
                 return false;
+            }
+
+            if (azertyKeyboard != null && azertyKeyboard.handleKeyEvent(event, getModifierState(event))) {
+                return true;
             }
 
             // We'll send it as a raw key event if we have a key mapping, otherwise we'll send it
@@ -1485,6 +1510,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
 
+            if (azertyKeyboard != null && azertyKeyboard.handleKeyEvent(event, getModifierState(event))) {
+                return true;
+            }
+
             short translated = keyboardTranslator.translate(event.getKeyCode(), event.getDeviceId());
             if (translated == 0) {
                 // If we sent this event as UTF-8 on key down, also report that it was handled
@@ -1514,7 +1543,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         //
         // For other cases of ACTION_MULTIPLE, we will not report those as handled so hopefully
         // they will be passed to us again as regular singular key events.
-        if (event.getKeyCode() != KeyEvent.KEYCODE_UNKNOWN || event.getCharacters() == null) {
+        if (!grabbedInput || event.getKeyCode() != KeyEvent.KEYCODE_UNKNOWN || event.getCharacters() == null) {
             return false;
         }
 

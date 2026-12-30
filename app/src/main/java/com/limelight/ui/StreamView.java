@@ -2,13 +2,18 @@ package com.limelight.ui;
 
 import android.annotation.TargetApi;
 import android.content.Context;
+import android.text.Editable;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.SurfaceView;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 
 public class StreamView extends SurfaceView {
     private double desiredAspectRatio;
     private InputCallbacks inputCallbacks;
+    private CharacterListener characterListener;
 
     public void setDesiredAspectRatio(double aspectRatio) {
         this.desiredAspectRatio = aspectRatio;
@@ -56,6 +61,55 @@ public class StreamView extends SurfaceView {
         }
 
         setMeasuredDimension(measuredWidth, measuredHeight);
+    }
+
+    public interface CharacterListener {
+        boolean onCharacter(char character);
+    }
+
+    public void setCharacterListener(CharacterListener listener) {
+        characterListener = listener;
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        if (characterListener == null) {
+            return super.onCreateInputConnection(outAttrs);
+        }
+
+        // Keep Android's non-editor behavior, but capture individual printable characters
+        // before the fallback connection turns them into US key chords (e.g. ç into Alt+C).
+        outAttrs.inputType = EditorInfo.TYPE_NULL;
+        return new BaseInputConnection(this, false) {
+            private boolean sendCharacter(CharSequence text) {
+                return text.length() == 1 && !Character.isISOControl(text.charAt(0)) &&
+                        !Character.isSurrogate(text.charAt(0)) && characterListener.onCharacter(text.charAt(0));
+            }
+
+            @Override
+            public boolean commitText(CharSequence text, int newCursorPosition) {
+                Editable buffer = getEditable();
+                // Only bypass the normal replacement if the commit replaces the entire buffer.
+                boolean replacesAll = buffer.length() == 0 || (getComposingSpanStart(buffer) == 0 &&
+                        getComposingSpanEnd(buffer) == buffer.length());
+                if (replacesAll && sendCharacter(text)) {
+                    if (buffer.length() != 0) {
+                        super.commitText("", newCursorPosition);
+                    }
+                    return true;
+                }
+                return super.commitText(text, newCursorPosition);
+            }
+
+            @Override
+            public boolean finishComposingText() {
+                Editable buffer = getEditable();
+                if (sendCharacter(buffer)) {
+                    buffer.clear();
+                }
+                return super.finishComposingText();
+            }
+        };
     }
 
     @Override

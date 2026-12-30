@@ -134,6 +134,8 @@
     <string name="title_audio_config_list">Configuration son surround</string>
     <string name="summary_audio_config_list">Activer le son surround 5.1 ou 7.1 pour les systèmes home cinéma</string>
     <string name="category_input_settings">Paramètres d\'entrée</string>
+    <string name="title_checkbox_azerty_soft_keyboard">Clavier tactile AZERTY</string>
+    <string name="summary_checkbox_azerty_soft_keyboard">À activer si le PC utilise le clavier français AZERTY. Le clavier physique reste inchangé.</string>
     <string name="title_checkbox_touchscreen_trackpad">Utiliser l\'écran tactile comme trackpad</string>
     <string name="summary_checkbox_touchscreen_trackpad">Si activé, l\'écran tactile agit comme un trackpad. Si désactivé, l\'écran tactile contrôle directement le curseur de la souris.</string>
     <string name="title_checkbox_multi_controller">Détécter automatiquement la présence de manette</string>
