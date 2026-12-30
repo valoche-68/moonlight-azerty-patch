@@ -128,8 +128,12 @@ jobs:
             --ks-pass env:STORE_PASSWORD --ks-key-alias moonlight-azerty --v4-signing-enabled false \
             --out Moonlight.apk "$RUNNER_TEMP/unsigned/app-nonRoot-release-unsigned.apk"
           unset STORE_PASSWORD
-          "$BUILD_TOOLS/apksigner" verify --print-certs Moonlight.apk > "$RUNNER_TEMP/cert.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: c5d9d71fb6e65db1ae9cb4dcd296cb4a81132b72fb28ecb33465af7e4af00001' "$RUNNER_TEMP/cert.txt"
+          # Build Tools 37 changed the signer label. Check the certificate bytes instead.
+          cert="$RUNNER_TEMP/cert.pem"
+          "$BUILD_TOOLS/apksigner" verify --print-certs-pem Moonlight.apk > "$cert"
+          test "$(grep -c 'BEGIN CERTIFICATE' "$cert")" = 1
+          openssl x509 -in "$cert" -outform DER > "$RUNNER_TEMP/cert.der"
+          echo "c5d9d71fb6e65db1ae9cb4dcd296cb4a81132b72fb28ecb33465af7e4af00001  $RUNNER_TEMP/cert.der" | sha256sum --check
           sha256sum Moonlight.apk > Moonlight.apk.sha256
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Advance main only after successful tests
