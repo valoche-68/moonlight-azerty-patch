@@ -1,0 +1,175 @@
+name: Suivi de Moonlight Android
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+      timezone: Europe/Paris
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Recompiler même si la version est déjà publiée, sans la remplacer
+        type: boolean
+        default: false
+
+concurrency:
+  group: azerty-releases
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'valoche-68/moonlight-azerty-patch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      updated: ${{ steps.plan.outputs.updated }}
+      build: ${{ steps.plan.outputs.build }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      published: ${{ steps.plan.outputs.published }}
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      base: ${{ steps.plan.outputs.base }}
+      code: ${{ steps.plan.outputs.code }}
+      monthly: ${{ steps.plan.outputs.monthly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check latest stable release and prepare patched sources
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild || false }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 -B azerty/update.py
+          if [[ "$(TZ=Europe/Paris date +%d)" == 01 ]]; then
+            echo "monthly=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Transfer the candidate commit
+        if: steps.plan.outputs.updated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-candidate
+          path: ${{ runner.temp }}/candidate.bundle
+          retention-days: 7
+          if-no-files-found: error
+
+  android:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.check.outputs.candidate }}
+      updated: ${{ needs.check.outputs.updated == 'true' }}
+
+  publish:
+    needs: [check, android]
+    if: needs.check.outputs.published == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      CANDIDATE: ${{ needs.check.outputs.candidate }}
+      RELEASE: ${{ needs.check.outputs.release }}
+      BASE: ${{ needs.check.outputs.base }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION_CODE: ${{ needs.check.outputs.code }}
+    steps:
+      # No Gradle or code from the candidate runs on this machine.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: needs.check.outputs.updated == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-candidate
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-apk
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the tested commit, app ID, version and launcher label
+        run: |
+          if [[ "$CANDIDATE" != "$GITHUB_SHA" ]]; then
+            git fetch --no-tags --no-recurse-submodules "$RUNNER_TEMP/candidate.bundle" refs/heads/azerty-candidate
+            test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+            test "$(git rev-parse "$CANDIDATE^1")" = "$GITHUB_SHA"
+            git diff --exit-code "$GITHUB_SHA" "$CANDIDATE" -- .github azerty/android.gradle azerty/update.py
+          fi
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          apk="$RUNNER_TEMP/unsigned/app-nonRoot-release-unsigned.apk"
+          tools=$(dirname "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)")
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.limelight.azerty' versionCode='$VERSION_CODE'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "application-label:'Moonlight'" "$RUNNER_TEMP/badging.txt"
+          echo "BUILD_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Sign on the isolated release runner if signing is configured
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" && -z "$STORE_PASSWORD" ]]; then
+            echo "::notice::Local signing mode. The tested APK is in the unsigned-apk artifact."
+            exit 0
+          fi
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          unset KEYSTORE_B64
+          "$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/release.p12" \
+            --ks-pass env:STORE_PASSWORD --ks-key-alias moonlight-azerty --v4-signing-enabled false \
+            --out Moonlight.apk "$RUNNER_TEMP/unsigned/app-nonRoot-release-unsigned.apk"
+          unset STORE_PASSWORD
+          "$BUILD_TOOLS/apksigner" verify --print-certs Moonlight.apk > "$RUNNER_TEMP/cert.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: c5d9d71fb6e65db1ae9cb4dcd296cb4a81132b72fb28ecb33465af7e4af00001' "$RUNNER_TEMP/cert.txt"
+          sha256sum Moonlight.apk > Moonlight.apk.sha256
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Advance main only after successful tests
+        if: needs.check.outputs.updated == 'true'
+        run: git push origin "$CANDIDATE:refs/heads/main"
+      - name: Publish the signed APK and checksum
+        if: steps.sign.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push origin "$CANDIDATE:refs/tags/$RELEASE"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Édition communautaire de [Moonlight Android $TAG](https://github.com/moonlight-stream/moonlight-android/releases/tag/$TAG), basée sur [cette révision](https://github.com/moonlight-stream/moonlight-android/commit/$BASE).
+
+          Installez **Moonlight.apk**. Le clavier tactile AZERTY français est activé par défaut. Le paquet Android com.limelight.azerty reste distinct de l’application officielle.
+
+          [Tests Android et compilation]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          EOF
+          gh release create "$RELEASE" Moonlight.apk Moonlight.apk.sha256 \
+            --verify-tag --latest --title "Moonlight Android · $RELEASE" --notes-file "$RUNNER_TEMP/notes.md"
+
+  report:
+    needs: check
+    if: github.event_name == 'schedule' && needs.check.outputs.monthly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Record a monthly upstream check on the status branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          BASE: ${{ needs.check.outputs.base }}
+        run: |
+          file="repos/$GITHUB_REPOSITORY/contents/latest.json"
+          sha=$(gh api "$file?ref=status" --jq .sha)
+          body=$(jq -n --arg checked "$(date -u +%FT%TZ)" --arg tag "$TAG" --arg commit "$BASE" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{checked_utc:$checked,latest_stable:$tag,source_commit:$commit,run:$url}')
+          gh api --method PUT "$file" -f branch=status -f sha="$sha" \
+            -f message="Record monthly Android release check for $TAG" \
+            -f content="$(printf '%s\n' "$body" | base64 -w0)" --silent
