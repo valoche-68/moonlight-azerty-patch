@@ -1,56 +1,95 @@
-name: CI
+name: Android
 
 on:
-  push:
-    branches:
-      - '**'
-      - '!renovate/**'
-    tags:
-      - '**'
   pull_request:
-    branches:
-      - master
+    branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+      updated:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build
+  verify:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 40
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: recursive
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download candidate history
+        if: inputs.updated
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-candidate
+          path: ${{ runner.temp }}
+      - name: Check out the exact revision to be tested
+        env:
+          CANDIDATE: ${{ inputs.candidate || github.sha }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/candidate.bundle" ]]; then
+            git fetch --no-tags --no-recurse-submodules "$RUNNER_TEMP/candidate.bundle" refs/heads/azerty-candidate
+          fi
+          git switch --detach "$CANDIDATE"
+          git submodule update --init --recursive
+          python3 -B -m unittest discover -s azerty -v
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 25
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Accept Android SDK licenses
+          java-version: '25'
+      - name: Prepare Android SDK and hardware acceleration
         run: |
+          sudo chmod 666 /dev/kvm
           set +o pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-
-      - name: Build and check
-        run: ./gradlew build
-
-      - name: Upload lint reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+      - name: Compile release and instrumentation tests
+        run: |
+          ./gradlew --no-daemon --max-workers=2 :app:assembleNonRootRelease :app:lintNonRootDebug \
+            :app:assembleNonRootDebug :app:assembleNonRootDebugAndroidTest
+      - name: Test the soft keyboard on Android 14
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          name: lint-reports
-          path: app/build/reports/lint-results-*.html
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: ./gradlew --no-daemon --max-workers=2 :app:connectedNonRootDebugAndroidTest
+      - name: Check test execution and app identity
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          files = pathlib.Path("app/build/outputs/androidTest-results").rglob("*.xml")
+          tests = [t for f in files for t in ET.parse(f).iter("testcase") if t.get("classname") == "com.limelight.SoftKeyboardTest"]
+          assert len(tests) >= 14 and all(not list(t) for t in tests), "Incomplete keyboard test suite"
+          PY
+          apk=app/build/outputs/apk/nonRoot/release/app-nonRoot-release-unsigned.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          "$tools" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.limelight.azerty'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "application-label:'Moonlight'" "$RUNNER_TEMP/badging.txt"
+      - name: Test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-reports
+          path: |
+            app/build/reports/lint-results-*.html
+            app/build/reports/androidTests/
           if-no-files-found: ignore
+      - name: Transfer the verified build
+        if: inputs.candidate != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: app/build/outputs/apk/nonRoot/release/app-nonRoot-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
